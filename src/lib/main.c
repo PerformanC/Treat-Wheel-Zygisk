@@ -801,7 +801,7 @@ void zygisk_companion_entry(int module_fd) {
             }
 
             /*
-              module_type=revanced
+              module_type=revanced (or morphe)
               allow_umount=true
             */
             FILE *config_fp = fopen(path, "r");
@@ -834,10 +834,10 @@ void zygisk_companion_entry(int module_fd) {
 
             fclose(config_fp);
 
-            if (str_equal(module_type, "revanced") && allow_umount) {
+            if ((str_equal(module_type, "revanced") || str_equal(module_type, "morphe")) && allow_umount) {
               tw_rvx_modules_size++;
 
-              LOGD("Module %s is a ReVanced module with umount allowed.", entry->d_name);
+              LOGD("Module %s is a %s module with umount allowed.", entry->d_name, module_type);
             }
           }
 

@@ -26,14 +26,16 @@ Any question or issue related to Treat Wheel can be made in our:
 
 ## Usage
 
-The only feature of Treat Wheel that requires setup is RVU (ReVanced Umount). ReVanced modules MUST include a `tw_config` file in their module folder with the following content:
+The only feature of Treat Wheel that requires setup is RVU (ReVanced Umount). Despite the name, it also supports Morphe.
+
+ReVanced/Morphe modules MUST include a `tw_config` file in their module folder with the following content:
 
 ```properties
-module_type=revanced
+module_type=revanced (or morphe)
 allow_umount=true
 ```
 
-Which will allow Treat Wheel to enumerate the amount of ReVanced modules -- hence amount of mounts it should find -- and umount them.
+Which will allow Treat Wheel to enumerate the amount of ReVanced/Morphe modules -- hence amount of mounts it should find -- and umount them.
 
 ## Forks
 
