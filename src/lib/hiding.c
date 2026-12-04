@@ -568,24 +568,19 @@ int do_atexit_hiding(struct api_table *api_table, JNIEnv *tw_env) {
 
   LOGD("AH: Found atexit array at %p with size %zu and capacity %zu", (void *)atexit_array->array_, atexit_array->size_, atexit_array->capacity_);
 
-  /* TODO: Optimize by quickly iterating to see which is the real end (without counting
-             the Zygisk module handlers), and set the size to there, and before that, memset
-             the old ones. */
+  /* INFO: We find the block that has tons of libart.so entries one after the
+             another. ReZygisk initializes modules AFTER ART initialization, so
+             Zygisk module atexit entries can only be AFTER it.
+
+           To optimize the code, we first walk backwards to find the block, and then
+             walk normally from them on, since otherwise we'd need to check ~800 entries
+             when libart.so is always in the tail/end.
+  */
+  size_t libart_block_i = 0;
+  size_t libart_block_candidate_entries = 0;
   for (size_t i = atexit_array->size_; i > 0; i--) {
     struct AtExitEntry *entry = &atexit_array->array_[i - 1];
-
-    if (entry->func_ptr == NULL) {
-      size_t remove_index = i - 1;
-      if (remove_index + 1 < atexit_array->size_)
-        memmove(&atexit_array->array_[remove_index],  &atexit_array->array_[remove_index + 1],  (atexit_array->size_ - remove_index - 1) * sizeof(struct AtExitEntry));
-
-      atexit_array->size_--;
-      atexit_array->total_appends_--;
-
-      LOGD("AH: Removed atexit entry at index %zu, new size is %zu", remove_index, atexit_array->size_);
-
-      continue;
-    }
+    if (entry->func_ptr == NULL) continue;
 
     Dl_info info;
     if (dladdr((void *)entry->func_ptr, &info) == 0) {
@@ -594,13 +589,57 @@ int do_atexit_hiding(struct api_table *api_table, JNIEnv *tw_env) {
       continue;
     }
 
-    if (strstr(info.dli_fname, "libminikin.so") != NULL) {
-      LOGD("AH: Found Minikin entry at index %zu, stopping.", i - 1);
+    if (strstr(info.dli_fname, "libart.so")) {
+      LOGD("AH: Found libart entry at index %zu.", i - 1);
 
-      break;
+      if (libart_block_i == 0) libart_block_i = i - 1;
+      libart_block_candidate_entries++;
+
+      if (libart_block_candidate_entries >= 5) {
+        LOGD("AH: Found 5 consecutive libart entries, stopping at index %zu.", i - 1);
+
+        break;
+      }
+
+      continue;
     }
 
-    // LOGD("AH: Atexit entry at index %zu: func_ptr=%p (%s), arg=%p, dso_handle=%p", i - 1, (void *)entry->func_ptr, info.dli_fname, entry->arg, entry->dso_handle);
+    /* INFO: Something weird appeared. Not in the libart.so contiguous block */
+    libart_block_i = 0;
+    libart_block_candidate_entries = 0;
+  }
+
+  /* INFO: No, there CAN'T be a libart.so entry in the start, so we can use 0, yes */
+  if (libart_block_i == 0) {
+    LOGE("AH: Failed to find a contiguous block of libart entries, skipping.");
+
+    set_writable(atexit_array, false, 0, atexit_array->size_);
+
+    pthread_mutex_unlock(atexit_lock);
+
+    elf_destroy(libc);
+
+    return 0;
+  }
+
+  for (size_t i = libart_block_i; i < atexit_array->size_; i++) {
+    struct AtExitEntry *entry = &atexit_array->array_[i];
+
+    if (entry->func_ptr == NULL) {
+      if (i + 1 < atexit_array->size_)
+        memmove(&atexit_array->array_[i],  &atexit_array->array_[i + 1],  (atexit_array->size_ - i - 1) * sizeof(struct AtExitEntry));
+
+      atexit_array->size_--;
+      atexit_array->total_appends_--;
+      atexit_array->extracted_count_--;
+
+      LOGD("AH: Removed atexit entry at index %zu, new size is %zu", i, atexit_array->size_);
+
+      /* The entry at i + 1 shifted into index i; step back so the loop re-checks it. */
+      i--;
+
+      continue;
+    }
   }
 
   size_t old_bytes = _page_end(old_size * sizeof(struct AtExitEntry));
