@@ -668,6 +668,16 @@ int do_atexit_hiding(struct api_table *api_table, JNIEnv *tw_env) {
 
 typedef void SoInfo;
 
+static int find_linker_name_cb(struct dl_phdr_info *info, size_t size, void *data) {
+  (void) size;
+
+  if (!info->dlpi_name || !strstr(info->dlpi_name, "/linker")) return 0;
+
+  *(const char **)data = info->dlpi_name;
+
+  return 1;
+}
+
 int do_frida_hiding(struct api_table *api_table, JNIEnv *tw_env) {
   (void) api_table; (void) tw_env;
 
@@ -681,23 +691,18 @@ int do_frida_hiding(struct api_table *api_table, JNIEnv *tw_env) {
   }
 
   void (*protected_data_protect)(void) = (void (*)(void))getSymbAddress(linker, "__dl__ZN18ProtectedDataGuardD2Ev");
-  if (!protected_data_protect) {
+  if (!protected_data_protect)
     protected_data_protect = (void (*)(void))getSymbAddress(linker, "__dl__ZN18ProtectedDataGuardD1Ev");
-  
-    if (!protected_data_protect) {
-      LOGE("FH: Failed to find protected_data_protect");
-
-      elf_destroy(linker);
-
-      return 0;
-    }
-  }
 
   void (*protected_data_unprotect)(void) = (void (*)(void))getSymbAddress(linker, "__dl__ZN18ProtectedDataGuardC2Ev");
-  if (!protected_data_unprotect) {
+  if (!protected_data_unprotect)
     protected_data_unprotect = (void (*)(void))getSymbAddress(linker, "__dl__ZN18ProtectedDataGuardC1Ev");
-    if (!protected_data_unprotect) {
-      LOGE("FH: Failed to find protected_data_unprotect");
+
+  void (*protect_data)(void *, int) = NULL;
+  if (!protected_data_protect || !protected_data_unprotect) {
+    protect_data = (void (*)(void *, int))getSymbAddress(linker, "__dl__ZN18ProtectedDataGuard12protect_dataEi");
+    if (!protect_data) {
+      LOGE("FH: Failed to find ProtectedDataGuard symbols");
 
       elf_destroy(linker);
 
@@ -705,9 +710,11 @@ int do_frida_hiding(struct api_table *api_table, JNIEnv *tw_env) {
     }
   }
 
-  const char *(*get_realpath)(void *) = (const char *(*)(void *))getSymbAddress(linker, "__dl__ZNK6soinfo12get_realpathEv");
-  if (!get_realpath) {
-    LOGE("FH: Failed to find get_realpath");
+  const char *linker_name = NULL;
+  dl_iterate_phdr(find_linker_name_cb, &linker_name);
+
+  if (!linker_name) {
+    LOGE("FH: Failed to find linker name");
 
     elf_destroy(linker);
 
@@ -777,6 +784,7 @@ int do_frida_hiding(struct api_table *api_table, JNIEnv *tw_env) {
 
   int solist_next_offset = -1;
   int solist_size_offset = -1;
+  int solist_link_map_offset = -1;
   int solist_size_constructors_called_offset = -1;
 
   for (size_t i = 0; i < 1024 / sizeof(void *); i++) {
@@ -798,8 +806,10 @@ int do_frida_hiding(struct api_table *api_table, JNIEnv *tw_env) {
       uintptr_t look_forward = (uintptr_t)field_solinker + index_gap * sizeof(void *);
 
       bool *is_constructors_called = (bool *)look_forward;
-      if (*is_constructors_called == true && map->l_name == get_realpath(solinker))
+      if (*is_constructors_called == true && map->l_addr == (ElfW(Addr))linker->base && map->l_name == linker_name) {
+        solist_link_map_offset = i * sizeof(void *);
         solist_size_constructors_called_offset = look_forward - (uintptr_t)solinker;
+      }
     }
 
     if (solist_next_offset != -1 && solist_size_offset != -1 && solist_size_constructors_called_offset != -1) break;
@@ -819,18 +829,22 @@ int do_frida_hiding(struct api_table *api_table, JNIEnv *tw_env) {
 
   bool found_frida = false;
   for (SoInfo *so = head; so; so = *(SoInfo **)((uintptr_t)so + solist_next_offset)) {
-    const char *realpath = get_realpath(so);
+    const char *realpath = ((struct link_map *)((uintptr_t)so + solist_link_map_offset))->l_name;
     if (!realpath || (!str_equal(realpath, "/memfd:frida-agent-64.so") && !str_equal(realpath, "/memfd:frida-agent-32.so"))) continue;
 
     LOGI("FH: Found frida SoInfo at %p with realpath %s, removing from list", so, realpath);
 
     found_frida = true;
 
-    (*protected_data_unprotect)();
+    if (protect_data) protect_data(NULL, PROT_READ | PROT_WRITE);
+    else protected_data_unprotect();
+
     *(size_t *)((uintptr_t)so + solist_size_offset) = 0;
     *(bool *)((uintptr_t)so + solist_size_constructors_called_offset) = false;
     soinfo_unload(so);
-    (*protected_data_protect)();
+
+    if (protect_data) protect_data(NULL, PROT_READ);
+    else protected_data_protect();
 
     break;
   }
