@@ -74,6 +74,13 @@ int do_zygote_mountinfo_leak_hiding(struct api_table *api_table, JNIEnv *tw_env)
     return 0;
   }
 
+  pid_t zygote_pid = getppid();
+  if (write_loop(cfd, &zygote_pid, sizeof(zygote_pid)) == -1) {
+    PLOGE("ZMLH: Write zygote_pid");
+
+    return 0;
+  }
+
   uint8_t has_mnt_string;
   if (read(cfd, &has_mnt_string, sizeof(has_mnt_string)) == -1) {
     PLOGE("ZMLH: Read has_mnt_string");

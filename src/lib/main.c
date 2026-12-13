@@ -312,6 +312,7 @@ static bool has_crashed = false;
 /* INFO: mnt string caching system */
 static char mnt_string[1024] = { 0 };
 static char *mnt_line = NULL;
+static pid_t mnt_zygote_pid = 0;
 
 /* INFO: RVU system */
 static char **rvx_mounts = NULL;
@@ -694,7 +695,14 @@ void zygisk_companion_entry(int module_fd) {
         pthread_mutex_unlock(&process_states_lock);
       }
     } else if (op == DAEMON_GET_MNT_STRING) {
-      if (mnt_string[0] == '\0') {
+      pid_t zygote_pid;
+      if (read_loop(module_fd, &zygote_pid, sizeof(zygote_pid)) == -1) {
+        PLOGE("Read zygote_pid");
+
+        goto cleanup;
+      }
+
+      if (mnt_string[0] == '\0' || mnt_zygote_pid != zygote_pid) {
         /* INFO: First process to hide it, so ask to provide the mnt string */
         uint8_t ret_state = 0;
         write_loop(module_fd, &ret_state, sizeof(ret_state));
@@ -710,6 +718,8 @@ void zygisk_companion_entry(int module_fd) {
 
           goto cleanup;
         }
+
+        mnt_zygote_pid = zygote_pid;
 
         continue;
       }
